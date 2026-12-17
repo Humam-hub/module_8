@@ -53,8 +53,10 @@ def require_caller(
         return read_token(settings, authorization[7:].strip())  # JWT path
     if not x_api_key:
         raise AppError("NO_CREDENTIALS", "Send an X-API-Key header or a Bearer token", 401)
-    # TODO (student): loop over settings.api_keys.items() (name -> key); use hmac.compare_digest(x_api_key, key) for a safe comparison; on a match return Caller(name, settings.api_roles.get(name, "reader")); if nothing matches raise AppError("BAD_API_KEY", "Invalid API key", 401)
-    raise NotImplementedError("TODO: complete this block (see the hint above)")
+    for name, key in settings.api_keys.items():  # check the key against every known caller
+        if hmac.compare_digest(x_api_key, key):  # constant-time compare: no timing side-channel
+            return Caller(name=name, role=settings.api_roles.get(name, "reader"))  # matched -> identity + role
+    raise AppError("BAD_API_KEY", "Invalid API key", 401)  # nothing matched -> 401
 
 
 def require_role(*allowed: str):
@@ -76,8 +78,14 @@ class RateLimiter:
         self.hits: dict[str, deque] = defaultdict(deque)  # caller -> recent call times
 
     def check(self, caller_name: str) -> None:
-        # TODO (student): keep only the timestamps newer than `window` seconds in self.hits[caller_name]; if the number left is >= self.limit raise AppError("RATE_LIMITED", "Too many requests", 429); otherwise append time.time()
-        raise NotImplementedError("TODO: complete this block (see the hint above)")
+        cutoff = time.time() - self.window  # oldest time still inside the sliding window
+        hits = self.hits[caller_name]  # this caller's recent call timestamps
+        while hits and hits[0] <= cutoff:  # forget calls that slid out of the window
+            hits.popleft()  # remove the oldest one
+        if len(hits) >= self.limit:  # already at the limit within this window
+            raise AppError("RATE_LIMITED", "Too many requests", 429)  # reject with 429
+        hits.append(time.time())  # record this allowed call
+        
 
 
 def rate_limited(request: Request, caller: Caller = Depends(require_caller)) -> Caller:
