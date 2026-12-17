@@ -20,5 +20,7 @@ def health(settings: Settings = Depends(get_settings)):
 @router.get("/ready")
 def ready(settings: Settings = Depends(get_settings), session: Session = Depends(get_session)):
     """Can we serve traffic right now? Checks the database and the configuration."""
-    # TODO (student): build checks = {"database": db_ok(session), "provider": settings.llm_provider}; if the database check is False return JSONResponse(status_code=503, content={"status": "not_ready", "checks": checks}); otherwise return {"status": "ready", "checks": checks} (report names only, never secrets)
-    raise NotImplementedError("TODO: complete this block (see the hint above)")
+    checks = {"database": db_ok(session), "provider": settings.llm_provider}  # names only, never secrets
+    if not checks["database"]:  # without the database we cannot serve traffic
+        return JSONResponse(status_code=503, content={"status": "not_ready", "checks": checks})  # 503: not ready for traffic
+    return {"status": "ready", "checks": checks}  # everything we need is working
