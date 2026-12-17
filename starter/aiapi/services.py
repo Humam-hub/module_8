@@ -22,8 +22,14 @@ def call_provider(settings: Settings, provider: Provider, question: str, passage
     """Call the model with a timeout and a few retries. Failures become clean AppErrors."""
     for attempt in range(1, settings.provider_retries + 1):
         future = _pool.submit(provider.complete, question, passages)  # run the call in a worker thread
-        # TODO (student): wrap `return future.result(timeout=settings.provider_timeout_seconds)` in try/except; on TimeoutError retry after time.sleep(0.1 * attempt) (do not sleep after the last attempt); on any other Exception raise AppError("PROVIDER_ERROR", "The model provider failed", 502) at once (no retry, no details); after the loop raise AppError("PROVIDER_TIMEOUT", "The model took too long", 504)
-        raise NotImplementedError("TODO: complete this block (see the hint above)")
+        try:
+            return future.result(timeout=settings.provider_timeout_seconds)  # wait, but never forever
+        except TimeoutError:  # this attempt took too long (builtin == futures.TimeoutError on 3.11+)
+            future.cancel()  # stop the work if it has not started yet
+            if attempt < settings.provider_retries:  # more attempts left?
+                time.sleep(0.1 * attempt)  # short backoff before the next try (none after the last)
+        except Exception:  # the provider crashed: retrying will not help
+            raise AppError("PROVIDER_ERROR", "The model provider failed", 502)  # safe message, no internals
     raise AppError("PROVIDER_TIMEOUT", "The model took too long", 504)  # all attempts timed out
 
 
@@ -37,8 +43,13 @@ def answer_question(settings: Settings, repo: Repo, provider: Provider, caller: 
 
 def save_upload(settings: Settings, repo: Repo, caller: str, filename: str, data: bytes):
     """Validate and store an uploaded file. `data` is already limited in size by the router."""
-    # TODO (student): take the extension from `filename` (lower case); if it is not in settings.allowed_extensions raise AppError("BAD_FILE_TYPE", "Only .md and .txt files are allowed", 415); if len(data) > settings.max_upload_bytes raise AppError("FILE_TOO_LARGE", "File is too large", 413); if data is empty raise AppError("EMPTY_FILE", "File is empty", 422)
-    raise NotImplementedError("TODO: complete this block (see the hint above)")
+    ext = pathlib.Path(filename).suffix.lower()  # extension only, lower-cased (never trust the client's path)
+    if ext not in settings.allowed_extensions:  # allow-list: .md and .txt only
+        raise AppError("BAD_FILE_TYPE", "Only .md and .txt files are allowed", 415)  # wrong type
+    if len(data) > settings.max_upload_bytes:  # the router read limit+1 bytes, so oversize shows up here
+        raise AppError("FILE_TOO_LARGE", "File is too large", 413)  # too big
+    if not data:  # zero bytes is not a document
+        raise AppError("EMPTY_FILE", "File is empty", 422)  # nothing to store
     try:
         data.decode("utf-8")  # must be readable text
     except UnicodeDecodeError:
@@ -51,8 +62,12 @@ def save_upload(settings: Settings, repo: Repo, caller: str, filename: str, data
 
 def create_report_job(repo: Repo, caller: str, topic: str, key):
     """Create a job. Returns (job, created). With an Idempotency-Key a repeat returns the old job."""
-    # TODO (student): if `key` is given, call repo.find_job_by_key(key); when a job exists return (job, False); otherwise create it with repo.add_job("report", topic, caller, key) and return (job, True)
-    raise NotImplementedError("TODO: complete this block (see the hint above)")
+    if key:  # the client sent an Idempotency-Key header
+        existing = repo.find_job_by_key(key)  # has this key been used before?
+        if existing is not None:  # yes -> return the original job, do NOT start new work
+            return existing, False  # False tells the router: no background task needed
+    job = repo.add_job("report", topic, caller, key or None)  # first time: create the row (None, not "")
+    return job, True  # True tells the router: schedule the background work
 
 
 def run_report(engine, settings: Settings, provider: Provider, job_id: int) -> None:
